@@ -174,6 +174,23 @@ export function* migrate(
 			new Date().toISOString()
 		})`;
 
+	// With `init`, decide before mutating anything: a rejected init must leave the database exactly as it
+	// was (no table creation, no upgrade). Read the current state only, then bail out early on rejection
+	if (typeof config === 'object' && config.init) {
+		const tableExists = yield* perform<unknown[]>(
+			runner.objects(sql`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ${migrationsTable}`, ['1']),
+		);
+		const dbMigrations = tableExists.length
+			? yield* perform<{ id: number; hash: string; created_at: string }[]>(
+				// Only select columns that exist in both schema versions (v0 has no `name`)
+				runner.objects(sql`SELECT id, hash, created_at FROM ${table}`, ['id', 'hash', 'created_at']),
+			)
+			: [];
+		if (dbMigrations.length) return { exitCode: 'databaseMigrations' as const };
+		if (migrations.length > 1) return { exitCode: 'localMigrations' as const };
+		if (migrations.length === 0) return;
+	}
+
 	// Detect DB version and upgrade table schema if needed
 	const { newDb } = yield* upgradeIfNeeded(migrationsTable, runner, migrations);
 

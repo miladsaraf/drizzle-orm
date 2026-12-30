@@ -182,6 +182,29 @@ export function* migrate(
 			migration.name ?? null
 		})`;
 
+	// With `init`, decide before mutating anything: a rejected init must leave the database exactly as it
+	// was (no schema creation, no table creation, no upgrade). Read the current state only, then bail out
+	// early on rejection
+	if (typeof config === 'object' && config.init) {
+		const tableExists = yield* perform<unknown[]>(
+			runner.objects(
+				sql`SELECT 1 FROM information_schema.tables
+				WHERE table_schema = ${migrationsSchema}
+				AND table_name = ${migrationsTable}`,
+				['1'],
+			),
+		);
+		const dbMigrations = tableExists.length
+			? yield* perform<{ id: number; hash: string; created_at: string }[]>(
+				// Only select columns that exist in both schema versions (v0 has no `name`)
+				runner.objects(sql`select id, hash, created_at from ${table}`, ['id', 'hash', 'created_at']),
+			)
+			: [];
+		if (dbMigrations.length) return { exitCode: 'databaseMigrations' as const };
+		if (migrations.length > 1) return { exitCode: 'localMigrations' as const };
+		if (migrations.length === 0) return;
+	}
+
 	if (!schemaless) {
 		yield* perform(runner.execute(sql`CREATE SCHEMA IF NOT EXISTS ${sql.identifier(migrationsSchema)}`));
 	}
